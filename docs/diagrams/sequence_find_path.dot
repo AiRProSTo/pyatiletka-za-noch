@@ -1,0 +1,15 @@
+digraph Sequence {
+  graph [rankdir=TB, bgcolor="white", pad="0.35", nodesep="0.35", ranksep="0.38", fontname="DejaVu Sans", label="Sequence Diagram — поиск кратчайшего пути", labelloc="t", fontsize=20];
+  node [shape=box, style="rounded,filled", fillcolor="#f4f8fc", color="#35506f", fontname="DejaVu Sans", fontsize=11, margin="0.18,0.12", width=4.8];
+  edge [color="#526b86", fontname="DejaVu Sans", fontsize=10, arrowsize=0.8];
+  U [label="1. Пользователь нажимает «Найти кратчайший путь»"];
+  W [label="2. Оконная процедура WM_LBUTTONUP"];
+  H [label="3. hitTest() определяет BTN_SOLVE; handleButton()"];
+  C [label="4. solveMaze() выбирает BFS или A*"];
+  M [label="5. Maze::solveBFS() / Maze::solveAStar()"];
+  R [label="6. Поиск соседей и восстановление маршрута; SearchResult"];
+  S [label="7. solveMaze() сохраняет путь и статистику; InvalidateRect()"];
+  P [label="8. WM_PAINT → drawApplication() → drawMaze()"];
+  O [label="9. Пользователь видит маршрут и статистику"];
+  U -> W -> H -> C -> M -> R -> S -> P -> O;
+}

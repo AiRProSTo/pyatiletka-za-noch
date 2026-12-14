@@ -1,0 +1,25 @@
+@startuml
+left to right direction
+actor "Пользователь" as User
+rectangle "Maze Studio" {
+  usecase "Задать размер сетки" as UC1
+  usecase "Выбрать алгоритм генерации" as UC2
+  usecase "Создать лабиринт" as UC3
+  usecase "Выбрать алгоритм поиска" as UC4
+  usecase "Найти кратчайший путь" as UC5
+  usecase "Просмотреть маршрут и статистику" as UC6
+  usecase "Сбросить маршрут" as UC7
+  usecase "Получить справку об алгоритмах" as UC8
+}
+User --> UC1
+User --> UC2
+User --> UC3
+User --> UC4
+User --> UC5
+User --> UC6
+User --> UC7
+User --> UC8
+UC3 .> UC2 : <<include>>
+UC5 .> UC4 : <<include>>
+UC6 .> UC5 : <<extend>>
+@enduml

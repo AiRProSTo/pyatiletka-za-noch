@@ -1,0 +1,21 @@
+@startuml
+actor Пользователь as User
+participant "Оконная процедура" as Window
+participant "handleButton()" as Handler
+participant "solveMaze()" as Controller
+participant "Maze" as Maze
+participant "BFS / A*" as Search
+participant "WM_PAINT / drawMaze()" as Renderer
+
+User -> Window : нажимает «Найти кратчайший путь»
+Window -> Handler : hitTest() / BTN_SOLVE
+Handler -> Controller : solveMaze()
+Controller -> Maze : solveBFS() или solveAStar()
+Maze -> Search : обход графа клеток
+Search -> Maze : restorePath(parent, start, goal)
+Maze --> Controller : SearchResult
+Controller -> Controller : сохранить path, distance, expanded, elapsedMs
+Controller -> Window : InvalidateRect()
+Window -> Renderer : WM_PAINT
+Renderer -> User : отрисовать лабиринт и маршрут
+@enduml

@@ -1,0 +1,12 @@
+digraph ClassDiagram {
+  graph [rankdir=TB, bgcolor="white", pad="0.35", nodesep="0.55", ranksep="0.65", fontname="DejaVu Sans", label="Class Diagram — статическая структура Maze Studio", labelloc="t", fontsize=20];
+  node [shape=record, fontname="DejaVu Sans", fontsize=12, color="#35506f", fontcolor="#16243a", style="filled", fillcolor="#f4f8fc", penwidth=1.5, margin="0.18,0.12"];
+  edge [fontname="DejaVu Sans", fontsize=10, color="#526b86", arrowsize=0.8];
+  Maze [label="{Maze|rows_: int\lcols_: int\lcells_: 2D array of Cell\lrng_: mt19937\l|generateDepthFirst()\lgenerateKruskal()\lsolveBFS()\lsolveAStar()\lremoveWall()\lneighbors()\l}"];
+  Cell [label="{Cell|walls: bool[4]\l|}"];
+  SearchResult [label="{SearchResult|found: bool\lpath: list of cell IDs\lexpanded: size_t\ldistance: int\lelapsedMs: double\l|}"];
+  DisjointSet [label="{DisjointSet|parent_: int array\lrank_: int array\l|find()\lunite()\l}"];
+  Maze -> Cell [dir=both, arrowtail=diamond, arrowhead=none, label="composition: 1 to many"];
+  Maze -> DisjointSet [style=dashed, label="dependency: Kruskal"];
+  Maze -> SearchResult [style=dashed, label="returns"];
+}

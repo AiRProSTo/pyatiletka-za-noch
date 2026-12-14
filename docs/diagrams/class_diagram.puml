@@ -1,0 +1,43 @@
+@startuml
+skinparam classAttributeIconSize 0
+class Maze {
+  - rows_ : int
+  - cols_ : int
+  - cells_ : vector<vector<Cell>>
+  - rng_ : mt19937
+  + rows() : int
+  + cols() : int
+  + hasWall(row, col, direction) : bool
+  + generateDepthFirst() : void
+  + generateKruskal() : void
+  + solveBFS() : SearchResult
+  + solveAStar() : SearchResult
+  - removeWall(row, col, direction) : void
+  - neighbors(vertex) : vector<int>
+  - restorePath(parent, start, goal) : vector<int>
+}
+class Cell {
+  + walls : array<bool, 4>
+}
+class SearchResult {
+  + found : bool
+  + path : vector<int>
+  + expanded : size_t
+  + distance : int
+  + elapsedMs : double
+}
+class DisjointSet {
+  - parent_ : vector<int>
+  - rank_ : vector<int>
+  + find(x) : int
+  + unite(a, b) : bool
+}
+class UiLayout {
+  + sidebar : RECT
+  + canvas : RECT
+  + buttons : RECT...
+}
+Maze "1" *-- "1..*" Cell : хранит
+Maze ..> DisjointSet : использует в Краскале
+Maze ..> SearchResult : возвращает
+@enduml
