@@ -1,6 +1,5 @@
-#define main maze_studio_cli_main
+#define MAZE_TEST
 #include "../main.cpp"
-#undef main
 
 #include <cstdlib>
 #include <iostream>
@@ -147,6 +146,41 @@ void runGeneratorCase(int rows, int cols, bool useKruskal) {
 
 int main() {
     checkInvalidDimensions();
+    Maze m(2,3);
+    for (int v: {0,1,3,4}) m.openPassage(v,RIGHT);
+    m.openPassage(0,DOWN);
+    m.openPassage(2,DOWN);
+    m.endpoints(2,0);
+    m.setWeight(1,9);
+    m.setWeight(2,8);
+    auto bfs=m.solveBFS(), astar=m.solveAStar();
+    require(bfs.distance==2 && bfs.cost==10,"BFS step optimum");
+    require(astar.distance==4 && astar.cost==4,"A* cost optimum");
+    require(astar.order.front()==2 && astar.order.back()==0,"search frames");
+    auto file=std::filesystem::temp_directory_path() /
+        ("maze-test-"+std::to_string(std::random_device{}())+".maze");
+    m.save(file);
+    auto copy=Maze::load(file);
+    require(copy.solveAStar().path==astar.path && copy.solveBFS().cost==10 &&
+            copy.weight(2)==8,"file round trip");
+    for (auto data: {"MAZE1 2 2 0 3 15 1", "MAZE1 2 2 0 3 13 1 15 1 15 1 15 1",
+                    "MAZE1 2 2 0 3 15 1 15 0 15 1 15 1","MAZE1 2 2 0 5","bad"}) {
+        std::ofstream(file) << data;
+        bool rejected=false;
+        try { Maze::load(file); } catch (const std::exception&) { rejected=true; }
+        require(rejected,"invalid maze accepted");
+    }
+    std::filesystem::remove(file);
+    m.endpoints(1,1);
+    require(m.solveAStar().cost==0 && m.solveBFS().distance==0,"same cell");
+    for (bool dfs: {true,false}) {
+        Maze original(12,9), replay(12,9);
+        if (dfs) original.generateDepthFirst(); else original.generateKruskal();
+        for (auto [v,d]: original.openings()) replay.openPassage(v,d);
+        require(original.openings().size()==107 &&
+                replay.solveBFS().path==original.solveBFS().path,"generation frames");
+    }
+    std::cout << "PASS: weights, endpoints, files and playback.\n";
 
     int cases = 0;
     for (int rows = 2; rows <= 40; ++rows) {

@@ -9,7 +9,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo Building Maze Studio...
-g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -finput-charset=UTF-8 -fexec-charset=UTF-8 -municode -mwindows main.cpp -o MazeStudio.exe -lgdi32 -luser32
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -finput-charset=UTF-8 -fexec-charset=UTF-8 -municode -mwindows main.cpp -o MazeStudio.exe -lgdi32 -luser32 -lcomdlg32
 if errorlevel 1 (
     echo Build failed. Check the MinGW-w64 installation.
     pause

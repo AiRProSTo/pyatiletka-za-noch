@@ -5,8 +5,11 @@ on:
   pull_request:
 
 jobs:
-  linux-tests:
-    runs-on: ubuntu-latest
+  unix-tests:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -24,3 +27,5 @@ jobs:
         run: cmake -S . -B build -A x64
       - name: Build GUI
         run: cmake --build build --config Release --parallel
+      - name: Test algorithms and Windows GUI
+        run: ctest --test-dir build -C Release --output-on-failure

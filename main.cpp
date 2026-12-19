@@ -16,6 +16,8 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <fstream>
+#include <filesystem>
 
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -26,6 +28,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
 #else
 #include <unistd.h>
 #endif
@@ -64,6 +67,8 @@ struct Cell {
 };
 
 struct SearchResult {
+    int cost = 0;
+    std::vector<int> order;
     bool found = false;
     std::vector<int> path;
     std::size_t expanded = 0;
@@ -110,6 +115,63 @@ public:
     Maze(int rows, int cols)
         : rows_(validateSize(rows)), cols_(validateSize(cols)),
           cells_(rows_, std::vector<Cell>(cols_)), rng_(std::random_device{}()) {}
+
+    int start() const { return start_; }
+    int goal() const { return goal_; }
+    int weight(int v) const { return weights_.at(v); }
+    void endpoints(int a, int b) {
+        if (a < 0 || b < 0 || a >= rows_*cols_ || b >= rows_*cols_)
+            throw std::invalid_argument("Клетка вне поля");
+        start_ = a;
+        goal_ = b;
+    }
+    void setWeight(int v, int w) {
+        if (w < 1 || w > 9) throw std::invalid_argument("Вес вне диапазона");
+        weights_.at(v) = w;
+    }
+    void openPassage(int v, int d) {
+        if (v < 0 || v >= rows_*cols_ || d < 0 || d > 3 ||
+            !inside(v/cols_ + DR[d], v%cols_ + DC[d]))
+            throw std::invalid_argument("Недопустимый проход");
+        if (hasWall(v/cols_,v%cols_,d)) removeWall(v/cols_,v%cols_,d);
+    }
+    const auto& openings() const { return openings_; }
+    void save(const std::filesystem::path& file) const {
+        std::ofstream out(file);
+        out << "MAZE1 " << rows_ << ' ' << cols_ << ' ' << start_ << ' ' << goal_ << '\n';
+        for (int v=0; v<rows_*cols_; ++v) {
+            int mask=0;
+            for (int d=0; d<4; ++d)
+                if (hasWall(v/cols_,v%cols_,d)) mask |= 1<<d;
+            out << mask << ' ' << weight(v) << '\n';
+        }
+        out.close();
+        if (!out) throw std::runtime_error("Не удалось записать файл");
+    }
+    static Maze load(const std::filesystem::path& file) {
+        std::ifstream in(file);
+        std::string tag;
+        int r,c,a,b;
+        const std::runtime_error bad("Файл недоступен или повреждён");
+        if (!(in >> std::setw(8) >> tag >> r >> c >> a >> b) || tag!="MAZE1") throw bad;
+        Maze m(r,c);
+        m.endpoints(a,b);
+        for (int v=0; v<r*c; ++v) {
+            int mask,w;
+            if (!(in >> mask >> w) || mask<0 || mask>15) throw bad;
+            m.setWeight(v,w);
+            for (int d=0; d<4; ++d)
+                m.cells_[v/c][v%c].walls[d] = (mask & (1<<d)) != 0;
+        }
+        char extra;
+        if (in >> extra || !in.eof()) throw bad;
+        for (int y=0;y<r;++y) for (int x=0;x<c;++x) for (int d=0;d<4;++d) {
+            int ny=y+DR[d], nx=x+DC[d];
+            bool wall=m.hasWall(y,x,d);
+            if (m.inside(ny,nx) ? wall!=m.hasWall(ny,nx,OPPOSITE[d]) : !wall) throw bad;
+        }
+        return m;
+    }
 
     int rows() const { return rows_; }
     int cols() const { return cols_; }
@@ -195,8 +257,8 @@ public:
     SearchResult solveBFS() const {
         const auto started = std::chrono::steady_clock::now();
         const int total = rows_ * cols_;
-        const int start = 0;
-        const int goal = total - 1;
+        const int start = start_;
+        const int goal = goal_;
 
         std::vector<int> parent(total, -1);
         std::vector<bool> visited(total, false);
@@ -209,6 +271,7 @@ public:
             const int current = queue.front();
             queue.pop();
             ++result.expanded;
+            result.order.push_back(current);
 
             if (current == goal) {
                 result.found = true;
@@ -227,6 +290,7 @@ public:
         if (result.found) {
             result.path = restorePath(parent, start, goal);
             result.distance = static_cast<int>(result.path.size()) - 1;
+            for (int i=1;i<=result.distance;++i) result.cost += weight(result.path[i]);
         }
 
         const auto finished = std::chrono::steady_clock::now();
@@ -238,8 +302,8 @@ public:
     SearchResult solveAStar() const {
         const auto started = std::chrono::steady_clock::now();
         const int total = rows_ * cols_;
-        const int start = 0;
-        const int goal = total - 1;
+        const int start = start_;
+        const int goal = goal_;
         const int infinity = std::numeric_limits<int>::max();
 
         struct QueueEntry {
@@ -275,6 +339,7 @@ public:
 
             closed[current] = true;
             ++result.expanded;
+            result.order.push_back(current);
 
             if (current == goal) {
                 result.found = true;
@@ -286,7 +351,7 @@ public:
                     continue;
                 }
 
-                const int tentativeG = gScore[current] + 1;
+                const int tentativeG = gScore[current] + weight(next);
                 if (tentativeG < gScore[next]) {
                     gScore[next] = tentativeG;
                     parent[next] = current;
@@ -299,6 +364,7 @@ public:
         if (result.found) {
             result.path = restorePath(parent, start, goal);
             result.distance = static_cast<int>(result.path.size()) - 1;
+            for (int i=1;i<=result.distance;++i) result.cost += weight(result.path[i]);
         }
 
         const auto finished = std::chrono::steady_clock::now();
@@ -334,11 +400,11 @@ public:
         std::cout << '\n';
 
         for (int r = 0; r < rows_; ++r) {
-            // Верхние стены клеток. В первой клетке оставляем вход.
+            // Верхние стены клеток.
             std::cout << "    ";
             for (int c = 0; c < cols_; ++c) {
                 printStyled("+", WALL_STYLE);
-                const bool wall = !(r == 0 && c == 0) && cells_[r][c].walls[UP];
+                const bool wall = cells_[r][c].walls[UP];
                 printStyled(wall ? "---" : "   ", WALL_STYLE);
             }
             printStyled("+", WALL_STYLE);
@@ -352,36 +418,36 @@ public:
             for (int c = 0; c < cols_; ++c) {
                 printStyled(cells_[r][c].walls[LEFT] ? "|" : " ", WALL_STYLE);
                 const int vertex = id(r, c);
-                if (vertex == 0) {
-                    printStyled(" S ", START_STYLE);
-                } else if (vertex == rows_ * cols_ - 1) {
+                if (vertex == start_) {
+                    printStyled(start_==goal_ ? "S/E" : " S ", START_STYLE);
+                } else if (vertex == goal_) {
                     printStyled(" E ", GOAL_STYLE);
                 } else if (onPath[vertex]) {
                     printStyled(" * ", PATH_STYLE);
                 } else {
-                    std::cout << "   ";
+                    std::cout << (weight(vertex)>1 ? " "+std::to_string(weight(vertex))+" " : "   ");
                 }
             }
             printStyled(cells_[r][cols_ - 1].walls[RIGHT] ? "|" : " ", WALL_STYLE);
             std::cout << '\n';
         }
 
-        // Нижняя граница; в последней клетке оставляем выход.
+        // Нижняя граница.
         std::cout << "    ";
         for (int c = 0; c < cols_; ++c) {
             printStyled("+", WALL_STYLE);
-            const bool wall = !(c == cols_ - 1) && cells_[rows_ - 1][c].walls[DOWN];
+            const bool wall = cells_[rows_ - 1][c].walls[DOWN];
             printStyled(wall ? "---" : "   ", WALL_STYLE);
         }
         printStyled("+", WALL_STYLE);
         std::cout << "\n\n  Обозначения: ";
-        printStyled(" S ", START_STYLE);
+        printStyled(start_==goal_ ? "S/E" : " S ", START_STYLE);
         std::cout << " — старт; ";
         printStyled(" E ", GOAL_STYLE);
         std::cout << " — финиш; ";
         printStyled(" * ", PATH_STYLE);
         std::cout << " — найденный путь.\n";
-        std::cout << "  Вход находится сверху слева, выход — снизу справа.\n";
+        std::cout << "  Цифры показывают стоимость входа в клетку.\n";
     }
 #endif
 
@@ -396,6 +462,9 @@ private:
     int rows_;
     int cols_;
     std::vector<std::vector<Cell>> cells_;
+    int start_ = 0, goal_ = rows_*cols_-1;
+    std::vector<int> weights_ = std::vector<int>(rows_*cols_,1);
+    std::vector<std::pair<int,int>> openings_;
     mutable std::mt19937 rng_;
 
     bool inside(int r, int c) const {
@@ -407,6 +476,7 @@ private:
     }
 
     void reset() {
+        openings_.clear();
         cells_.assign(rows_, std::vector<Cell>(cols_));
     }
 
@@ -416,6 +486,7 @@ private:
         if (!inside(nr, nc)) {
             return;
         }
+        openings_.emplace_back(id(r,c),direction);
         cells_[r][c].walls[direction] = false;
         cells_[nr][nc].walls[OPPOSITE[direction]] = false;
     }
@@ -462,6 +533,7 @@ private:
     }
 };
 
+#if !defined(_WIN32) && !defined(MAZE_TEST)
 int readInt(const std::string& prompt, int minValue, int maxValue) {
     while (true) {
         std::cout << prompt;
@@ -477,9 +549,9 @@ int readInt(const std::string& prompt, int minValue, int maxValue) {
             if (value >= minValue && value <= maxValue) {
                 return value;
             }
-            std::cout << "Введите число от " << minValue << " до " << maxValue << ".\\n";
+            std::cout << "Введите число от " << minValue << " до " << maxValue << ".\n";
         } else {
-            std::cout << "Некорректный ввод. Нужно целое число без дополнительных символов.\\n";
+            std::cout << "Некорректный ввод. Нужно целое число без дополнительных символов.\n";
         }
     }
 }
@@ -490,6 +562,8 @@ void printMenu() {
               << "\n2. Найти путь"
               << "\n3. Показать текущий лабиринт"
               << "\n4. Справка об алгоритмах"
+              << "\n5. Сохранить   6. Загрузить   7. Старт и финиш"
+              << "\n8. Вес клетки   9. Пошаговый режим вкл/выкл   10. Открыть проход"
               << "\n0. Выход"
               << "\n==========================================\n";
 }
@@ -500,7 +574,7 @@ void printSearchResult(const SearchResult& result, const std::string& algorithmN
         std::cout << "Путь не найден.\n";
     } else {
         std::cout << "Путь найден.\n"
-                  << "Длина пути: " << result.distance << " шагов\n";
+                  << "Число шагов: " << result.distance << ", стоимость " << result.cost << "\n";
     }
     std::cout << "Посещено/обработано клеток: " << result.expanded << '\n'
               << "Время поиска: " << std::fixed << std::setprecision(3)
@@ -518,12 +592,13 @@ void printHelp() {
                  "с одинаковой стоимостью переходов.\n"
               << "A* — использует стоимость уже пройденного пути и "
                  "манхэттенскую эвристику до цели.\n\n"
-              << "Вход находится в верхнем левом углу (S), выход — в "
-                 "нижнем правом (E). Символ * отмечает найденный маршрут.\n";
+              << "S — старт, E — финиш. BFS минимизирует шаги, A* — стоимость входов.\n";
 }
 
+#endif
 } // namespace
 
+#ifndef MAZE_TEST
 #ifdef _WIN32 // графическое приложение Windows без сторонних библиотек
 
 namespace {
@@ -764,6 +839,49 @@ void drawMarker(HDC dc, int cx, int cy, int cellSize, const std::string& label, 
     drawText(dc, label, marker, RGB(9, 20, 33), 3, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
+enum Command { SaveFile=101, LoadFile, Animate, Pause, Step, Finish };
+bool animated=false, paused=false, searching=false;
+std::size_t cursorStep=0;
+std::unique_ptr<Maze> frame;
+std::vector<bool> visitedCells;
+int gridX=0,gridY=0,pitch=0;
+bool playing() { return frame || searching; }
+
+void finishPlayback() {
+    KillTimer(g_window,1);
+    frame.reset();
+    searching=false;
+    paused=false;
+    visitedCells.clear();
+    if (g_hasSearch) g_path=g_lastSearch.path;
+}
+
+void nextStep() {
+    if (frame) {
+        const auto& edges=g_maze->openings();
+        if (cursorStep==edges.size()) finishPlayback();
+        else {
+            auto [v,d]=edges[cursorStep++];
+            frame->openPassage(v,d);
+        }
+    } else if (searching) {
+        if (cursorStep==g_lastSearch.order.size()) finishPlayback();
+        else visitedCells[g_lastSearch.order[cursorStep++]]=true;
+    }
+    InvalidateRect(g_window,nullptr,FALSE);
+}
+
+void beginPlayback(bool search) {
+    if (!animated) return;
+    cursorStep=0;
+    searching=search;
+    if (search) {
+        visitedCells.assign(g_maze->rows()*g_maze->cols(),false);
+        g_path.clear();
+    } else frame=std::make_unique<Maze>(g_rows,g_cols);
+    if (!SetTimer(g_window,1,30,nullptr)) finishPlayback();
+}
+
 void drawMaze(HDC dc, const RECT& area) {
     roundedRect(dc, area, 16, RGB(13, 21, 36), RGB(40, 58, 84), 1);
 
@@ -806,6 +924,10 @@ void drawMaze(HDC dc, const RECT& area) {
     const int originX = area.left + (rectWidth(area) - mazeWidth) / 2;
     const int originY = area.top + (rectHeight(area) - mazeHeight) / 2;
 
+    gridX=originX;
+    gridY=originY;
+    pitch=cellSize;
+    const Maze& visible=frame ? *frame : *g_maze;
     HBRUSH cellBrushA = CreateSolidBrush(C_CELL_A);
     HBRUSH cellBrushB = CreateSolidBrush(C_CELL_B);
     for (int r = 0; r < rows; ++r) {
@@ -814,6 +936,14 @@ void drawMaze(HDC dc, const RECT& area) {
                                      originX + (c + 1) * cellSize,
                                      originY + (r + 1) * cellSize);
             FillRect(dc, &cellRect, ((r + c) % 2 == 0) ? cellBrushA : cellBrushB);
+            int v=r*cols+c;
+            if (searching && visitedCells[v]) fillRect(dc,cellRect,C_ACCENT_DARK);
+            if (visible.weight(v)>1) {
+                fillRect(dc,cellRect,RGB(110+visible.weight(v)*12,66,54));
+                if (searching && visitedCells[v]) fillRect(dc,cellRect,C_ACCENT_DARK);
+                if (pitch>=14) drawText(dc,std::to_string(visible.weight(v)),cellRect,C_TEXT,3,
+                    DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+            }
         }
     }
     DeleteObject(cellBrushA);
@@ -854,26 +984,26 @@ void drawMaze(HDC dc, const RECT& area) {
         DeleteObject(dotBrush);
     }
 
-    // Каждая внутренняя стена рисуется один раз; вход и выход остаются открытыми.
+    // Каждая внутренняя стена рисуется один раз.
     HPEN wallPen = CreatePen(PS_SOLID, std::max(2, cellSize / 12), C_WALL);
     HGDIOBJ oldWallPen = SelectObject(dc, wallPen);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             const int x = originX + c * cellSize;
             const int y = originY + r * cellSize;
-            if (g_maze->hasWall(r, c, UP) && !(r == 0 && c == 0)) {
+            if (visible.hasWall(r, c, UP)) {
                 MoveToEx(dc, x, y, nullptr);
                 LineTo(dc, x + cellSize, y);
             }
-            if (g_maze->hasWall(r, c, LEFT)) {
+            if (visible.hasWall(r, c, LEFT)) {
                 MoveToEx(dc, x, y, nullptr);
                 LineTo(dc, x, y + cellSize);
             }
-            if (c == cols - 1 && g_maze->hasWall(r, c, RIGHT)) {
+            if (c == cols - 1 && visible.hasWall(r, c, RIGHT)) {
                 MoveToEx(dc, x + cellSize, y, nullptr);
                 LineTo(dc, x + cellSize, y + cellSize);
             }
-            if (r == rows - 1 && g_maze->hasWall(r, c, DOWN) && !(c == cols - 1)) {
+            if (r == rows - 1 && visible.hasWall(r, c, DOWN)) {
                 MoveToEx(dc, x, y + cellSize, nullptr);
                 LineTo(dc, x + cellSize, y + cellSize);
             }
@@ -882,12 +1012,13 @@ void drawMaze(HDC dc, const RECT& area) {
     SelectObject(dc, oldWallPen);
     DeleteObject(wallPen);
 
-    const int startX = originX + cellSize / 2;
-    const int startY = originY + cellSize / 2;
-    const int goalX = originX + (cols - 1) * cellSize + cellSize / 2;
-    const int goalY = originY + (rows - 1) * cellSize + cellSize / 2;
-    drawMarker(dc, startX, startY, cellSize, "S", C_GREEN);
-    drawMarker(dc, goalX, goalY, cellSize, "E", C_RED);
+    int a=visible.start(), b=visible.goal();
+    auto marker = [&](int v,const char* label,COLORREF color) {
+        drawMarker(dc,originX+(v%cols)*cellSize+cellSize/2,
+                   originY+(v/cols)*cellSize+cellSize/2,cellSize,label,color);
+    };
+    if (a!=b) marker(a,"S",C_GREEN);
+    marker(b,a==b ? "=" : "E",C_RED);
 }
 
 void drawApplication(HDC dc, int width, int height) {
@@ -957,7 +1088,7 @@ void drawApplication(HDC dc, int width, int height) {
     roundedRect(dc, layout.canvas, 18, C_PANEL, RGB(36, 52, 77), 1);
     drawText(dc, "ВИЗУАЛИЗАЦИЯ", makeRect(layout.canvas.left + 22, layout.canvas.top + 18,
              layout.canvas.right - 220, layout.canvas.top + 43), C_TEXT, 1);
-    drawText(dc, "Лабиринт строится из отдельных клеток и проходов",
+    drawText(dc, "Щёлкните клетку для настройки. BFS — минимум шагов, A* — минимум затрат.",
              makeRect(layout.canvas.left + 22, layout.canvas.top + 45,
                       layout.canvas.right - 20, layout.canvas.top + 65), C_MUTED, 3);
 
@@ -975,9 +1106,11 @@ void drawApplication(HDC dc, int width, int height) {
     const int statWidth = (statsRight - statsLeft - 3 * statGap) / 4;
     std::string generatorName = g_maze ? (g_lastGenerationMethod == 0 ? "DFS" : "Краскал") : "—";
     std::string generationValue = g_maze ? milliseconds(g_generationMs) : "—";
+    if (g_lastGenerationMethod<0) { generatorName="Файл"; generationValue="—"; }
     std::string pathValue = g_hasSearch && g_lastSearch.found ?
-                            std::to_string(g_lastSearch.distance) + " шагов" : "—";
+                            std::to_string(g_lastSearch.distance) : "—";
     std::string exploredValue = g_hasSearch ? std::to_string(g_lastSearch.expanded) : "—";
+    if (searching) { pathValue="—"; exploredValue=std::to_string(cursorStep); }
     for (int i = 0; i < 4; ++i) {
         const int left = statsLeft + i * (statWidth + statGap);
         RECT card = makeRect(left, statsTop, left + statWidth, statsTop + 62);
@@ -992,7 +1125,11 @@ void drawApplication(HDC dc, int width, int height) {
     drawMaze(dc, mazeArea);
 
     // Подпись состояния и цветовая легенда.
-    drawText(dc, g_status, makeRect(layout.canvas.left + 24, layout.canvas.bottom - 53,
+    std::string status=g_status;
+    if (playing()) status=std::string(paused ? "Пауза" : (frame ? "Генерация" : "Поиск"))+
+        " • шаг "+std::to_string(cursorStep)+" из "+
+        std::to_string(frame ? g_maze->openings().size() : g_lastSearch.order.size());
+    drawText(dc, status, makeRect(layout.canvas.left + 24, layout.canvas.bottom - 53,
              layout.canvas.right - 24, layout.canvas.bottom - 34), C_MUTED, 3);
     const int legendY = layout.canvas.bottom - 22;
     drawText(dc, "S  старт", makeRect(layout.canvas.left + 24, legendY,
@@ -1005,6 +1142,8 @@ void drawApplication(HDC dc, int width, int height) {
 }
 
 void createMaze() {
+    pitch=0;
+    finishPlayback();
     g_maze = std::make_unique<Maze>(g_rows, g_cols);
     g_lastGenerationMethod = g_generationMethod;
     const auto started = std::chrono::steady_clock::now();
@@ -1015,6 +1154,7 @@ void createMaze() {
     g_path.clear();
     g_hasSearch = false;
     g_lastSearch = SearchResult{};
+    beginPlayback(false);
     g_status = "Лабиринт создан. Теперь можно найти кратчайший путь.";
 }
 
@@ -1023,13 +1163,15 @@ void solveMaze() {
         g_status = "Сначала создайте лабиринт — затем запустите поиск.";
         return;
     }
+    finishPlayback();
     g_lastSearch = (g_searchMethod == 0) ? g_maze->solveBFS() : g_maze->solveAStar();
     g_path = g_lastSearch.path;
     g_hasSearch = true;
+    beginPlayback(true);
     const std::string algorithm = (g_searchMethod == 0) ? "BFS" : "A*";
     if (g_lastSearch.found) {
-        g_status = algorithm + ": путь найден за " + std::to_string(g_lastSearch.distance) +
-                   " шагов; время поиска " + milliseconds(g_lastSearch.elapsedMs) + ".";
+        g_status = algorithm + ": шагов — " + std::to_string(g_lastSearch.distance) +
+                   ", стоимость " + std::to_string(g_lastSearch.cost) + ", время " + milliseconds(g_lastSearch.elapsedMs) + ".";
     } else {
         g_status = algorithm + ": путь не найден.";
     }
@@ -1048,6 +1190,7 @@ void handleButton(ButtonId id) {
         case BTN_SEARCH_ASTAR: g_searchMethod = 1; break;
         case BTN_SOLVE: solveMaze(); break;
         case BTN_CLEAR_PATH:
+            finishPlayback();
             g_path.clear();
             g_hasSearch = false;
             g_lastSearch = SearchResult{};
@@ -1057,6 +1200,65 @@ void handleButton(ButtonId id) {
         default: break;
     }
     InvalidateRect(g_window, nullptr, FALSE);
+}
+
+void fileAction(bool save) {
+    if (save && !g_maze) { g_status="Сначала создайте лабиринт."; return; }
+    wchar_t path[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize=sizeof(dialog);
+    dialog.hwndOwner=g_window;
+    dialog.lpstrFilter=L"Лабиринт (*.maze)\0*.maze\0Все файлы\0*.*\0";
+    dialog.lpstrFile=path;
+    dialog.nMaxFile=32768;
+    dialog.lpstrDefExt=L"maze";
+    dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (!(save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog))) return;
+    try {
+        if (save) {
+            g_maze->save(std::filesystem::path(path));
+            g_status="Лабиринт сохранён.";
+        } else {
+            auto loaded=std::make_unique<Maze>(Maze::load(std::filesystem::path(path)));
+            handleButton(BTN_CLEAR_PATH);
+            g_maze=std::move(loaded);
+            g_rows=g_maze->rows();
+            g_cols=g_maze->cols();
+            g_lastGenerationMethod=-1;
+            pitch=0;
+            g_status="Лабиринт загружен.";
+        }
+    } catch (const std::exception& e) { g_status=e.what(); }
+}
+
+void editCell(POINT pt) {
+    if (!g_maze || playing() || !pitch || pt.x<gridX || pt.y<gridY) return;
+    int x=(pt.x-gridX)/pitch, y=(pt.y-gridY)/pitch, cols=g_maze->cols();
+    if (x>=cols || y>=g_maze->rows()) return;
+    int v=y*cols+x;
+    HMENU menu=CreatePopupMenu(), weights=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING,1,L"Назначить старт");
+    AppendMenuW(menu,MF_STRING,2,L"Назначить финиш");
+    for (int i=1;i<=9;++i) AppendMenuW(weights,i==g_maze->weight(v)?MF_CHECKED:0,
+                                      10+i,std::to_wstring(i).c_str());
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(weights),L"Стоимость входа");
+    const wchar_t* labels[]={L"Открыть вверх",L"Открыть вправо",L"Открыть вниз",L"Открыть влево"};
+    for (int d=0;d<4;++d) {
+        int nx=x+DC[d],ny=y+DR[d];
+        if (nx>=0 && nx<cols && ny>=0 && ny<g_maze->rows() && g_maze->hasWall(y,x,d))
+            AppendMenuW(menu,MF_STRING,20+d,labels[d]);
+    }
+    ClientToScreen(g_window,&pt);
+    int action=TrackPopupMenu(menu,TPM_RETURNCMD,pt.x,pt.y,0,g_window,nullptr);
+    DestroyMenu(menu);
+    if (!action) return;
+    handleButton(BTN_CLEAR_PATH);
+    if (action==1) g_maze->endpoints(v,g_maze->goal());
+    else if (action==2) g_maze->endpoints(g_maze->start(),v);
+    else if (action>=20) g_maze->openPassage(v,action-20);
+    else g_maze->setWeight(v,action-10);
+    g_status="Клетка ("+std::to_string(y)+", "+std::to_string(x)+"), стоимость входа "+
+        std::to_string(g_maze->weight(v))+".";
 }
 
 void createFonts() {
@@ -1079,8 +1281,38 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         case WM_CREATE:
             g_window = window;
             createFonts();
+            {
+                HMENU menu=CreateMenu();
+                AppendMenuW(menu,0,LoadFile,L"Открыть…");
+                AppendMenuW(menu,0,SaveFile,L"Сохранить…");
+                AppendMenuW(menu,0,Animate,L"Анимация");
+                AppendMenuW(menu,0,Pause,L"Пауза / Продолжить");
+                AppendMenuW(menu,0,Step,L"Шаг");
+                AppendMenuW(menu,0,Finish,L"К результату");
+                SetMenu(window,menu);
+            }
             return 0;
 
+        case WM_TIMER:
+            if (wParam==1 && !paused && playing()) nextStep();
+            return 0;
+        case WM_COMMAND:
+            switch (LOWORD(wParam)) {
+                case SaveFile: fileAction(true); break;
+                case LoadFile: fileAction(false); break;
+                case Animate:
+                    animated=!animated;
+                    CheckMenuItem(GetMenu(window),Animate,animated?MF_CHECKED:MF_UNCHECKED);
+                    DrawMenuBar(window);
+                    if (!animated) finishPlayback();
+                    g_status=animated ? "Анимация включена. Создайте лабиринт или запустите поиск." : "Анимация выключена.";
+                    break;
+                case Pause: if (playing()) paused=!paused; break;
+                case Step: if (playing()) { paused=true; nextStep(); } break;
+                case Finish: finishPlayback(); break;
+            }
+            InvalidateRect(window,nullptr,FALSE);
+            return 0;
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
             info->ptMinTrackSize.x = 1120;
@@ -1119,7 +1351,8 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             const UiLayout layout = calculateLayout(rectWidth(client), rectHeight(client));
             const ButtonId id = static_cast<ButtonId>(hitTest(
                 layout, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}));
-            handleButton(id);
+            if (id==BTN_NONE) editCell(POINT{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)});
+            else handleButton(id);
             return 0;
         }
 
@@ -1155,7 +1388,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int showCommand) {
     SetProcessDPIAware();
 
     const wchar_t CLASS_NAME[] = L"MazeStudioWindowClass";
@@ -1185,6 +1418,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         return 1;
     }
 
+    if (std::wstring(args)==L"--self-test") {
+        ShowWindow(window,SW_SHOWNOACTIVATE);
+        SendMessageW(window,WM_COMMAND,Animate,0);
+        handleButton(BTN_GENERATE);
+        SendMessageW(window,WM_COMMAND,Step,0);
+        UpdateWindow(window);
+        bool ok=frame && cursorStep==1 && paused;
+        SendMessageW(window,WM_COMMAND,Finish,0);
+        handleButton(BTN_SOLVE);
+        SendMessageW(window,WM_COMMAND,Step,0);
+        UpdateWindow(window);
+        ok=ok && searching && cursorStep==1 && visitedCells[0];
+        SendMessageW(window,WM_COMMAND,Finish,0);
+        UpdateWindow(window);
+        ok=ok && !g_path.empty() && g_path.back()==g_maze->goal();
+        handleButton(BTN_CLEAR_PATH);
+        DestroyWindow(window);
+        return ok && g_path.empty() ? 0 : 1;
+    }
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
@@ -1204,6 +1456,7 @@ int main() {
 
     std::unique_ptr<Maze> maze;
     std::vector<int> displayedPath;
+    bool animate = false;
     bool pathWasCalculated = false;
 
     std::cout << "Генератор случайных лабиринтов и поиск кратчайшего пути\n"
@@ -1212,13 +1465,59 @@ int main() {
     try {
         while (true) {
             printMenu();
-            const int choice = readInt("Выберите пункт меню: ", 0, 4);
+            const int choice = readInt("Выберите пункт меню: ", 0, 10);
 
             if (choice == 0) {
                 std::cout << "Программа завершена.\n";
                 break;
             }
 
+            if (choice >= 5) {
+                try {
+                    if (choice == 9) {
+                        animate = !animate;
+                        std::cout << (animate ? "Пошаговый режим включён\n" : "Пошаговый режим выключен\n");
+                        continue;
+                    }
+                    if (!maze && choice!=6) {
+                        std::cout << "Создайте или загрузите лабиринт.\n";
+                        continue;
+                    }
+                    auto cell = [&]() {
+                        int r = readInt("Строка: ",0,maze->rows()-1);
+                        return r*maze->cols()+readInt("Столбец: ",0,maze->cols()-1);
+                    };
+                    if (choice<=6) {
+                        std::string file;
+                        std::cout << "Имя файла: ";
+                        if (!std::getline(std::cin,file)) break;
+                        if (choice==5) {
+                            maze->save(file);
+                            std::cout << "Сохранено.\n";
+                            continue;
+                        }
+                        maze=std::make_unique<Maze>(Maze::load(file));
+                    } else if (choice==7) {
+                        std::cout << "Старт\n";
+                        int a=cell();
+                        std::cout << "Финиш\n";
+                        maze->endpoints(a,cell());
+                    } else {
+                        int v=cell();
+                        if (choice==8) maze->setWeight(v,readInt("Вес (1–9): ",1,9));
+                        else maze->openPassage(v,readInt("0 вверх, 1 вправо, 2 вниз, 3 влево: ",0,3));
+                    }
+                    displayedPath.clear();
+                    pathWasCalculated=false;
+                    maze->print();
+                } catch (const std::exception& e) { std::cout << e.what() << '\n'; }
+                continue;
+            }
+            auto advance = [] {
+                std::cout << "Enter — шаг, q — завершить показ: ";
+                std::string line;
+                return std::getline(std::cin,line) && line!="q";
+            };
             if (choice == 1) {
                 const int rows = readInt("Количество строк (2-40): ", 2, 40);
                 const int cols = readInt("Количество столбцов (2-40): ", 2, 40);
@@ -1238,6 +1537,14 @@ int main() {
                 const auto finished = std::chrono::steady_clock::now();
                 const double elapsed = std::chrono::duration<double, std::milli>(finished - started).count();
 
+                if (animate) {
+                    Maze frame(rows,cols);
+                    for (auto [v,d]: maze->openings()) {
+                        frame.openPassage(v,d);
+                        frame.print();
+                        if (!advance()) break;
+                    }
+                }
                 displayedPath.clear();
                 pathWasCalculated = false;
 
@@ -1257,6 +1564,15 @@ int main() {
                           << "2. A*\n";
                 const int searchChoice = readInt("Ваш выбор: ", 1, 2);
                 const SearchResult result = (searchChoice == 1) ? maze->solveBFS() : maze->solveAStar();
+                if (animate) {
+                    std::vector<int> seen;
+                    for (int v: result.order) {
+                        seen.push_back(v);
+                        maze->print(seen);
+                        std::cout << "* — обработанные клетки. ";
+                        if (!advance()) break;
+                    }
+                }
                 displayedPath = result.path;
                 pathWasCalculated = true;
 
@@ -1280,3 +1596,5 @@ int main() {
 }
 
 #endif // _WIN32
+
+#endif // MAZE_TEST
